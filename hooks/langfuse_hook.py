@@ -40,6 +40,10 @@ DEBUG = _opt("CC_LANGFUSE_DEBUG").lower() == "true"
 SKILL_TAGS = (_opt("CC_LANGFUSE_SKILL_TAGS") or "true").lower() == "true"
 CAPTURE_SKILL_CONTENT = _opt("CC_LANGFUSE_CAPTURE_SKILL_CONTENT").lower() == "true"
 CAPTURE_IMAGES = (_opt("CC_LANGFUSE_CAPTURE_IMAGES") or "true").lower() == "true"
+# Off by default: each LLM call then carries only what arrived since the
+# previous call. The full conversation repeated on every call made uploads
+# several times the size of the transcript itself.
+GENERATION_HISTORY = _opt("CC_LANGFUSE_GENERATION_HISTORY").lower() == "true"
 OPERATOR_TAGS_VAR = "CC_LANGFUSE_TRACE_TAGS"
 try:
     MAX_CHARS = int(_opt("CC_LANGFUSE_MAX_CHARS") or "20000")
@@ -2965,7 +2969,7 @@ def emit_subagent_observations(langfuse: Langfuse, parent_otel_span: Any,
             generation_name=generation_name,
             # Agents launched by this agent are listed in the same map.
             subagent_transcripts_by_tool_use_id=subagent_transcripts_by_tool_use_id,
-            history_prefix=list(subagent_history),
+            history_prefix=list(subagent_history) if GENERATION_HISTORY else None,
         )
         subagent_history.extend(build_turn_history_messages(turn))
         latest_end_timestamp = _get_latest_timestamp(latest_end_timestamp, latest_turn_timestamp)
@@ -3137,7 +3141,8 @@ def open_turn_root_span(langfuse: Langfuse, session_id: str, turn_num: int, turn
     """
     _, user_text_meta = truncate_text(extract_text_from_content(get_content_from_row(turn.user_msg)))
     # The root keeps this turn's question only, so the trace list stays
-    # scannable; the conversation history lives on the LLM call inputs.
+    # scannable. With CC_LANGFUSE_GENERATION_HISTORY on, the conversation
+    # history lives on the LLM call inputs.
     root_input = {"role": "user", "content": build_user_history_content(turn.user_msg)}
     trace_metadata = build_trace_metadata(session_id, turn_num, turn, transcript_path, user_text_meta)
     if parent_context is not None:
@@ -3438,7 +3443,7 @@ def emit_new_turns_from_transcript(
 
         # One full-file pass per firing serves every turn emitted below.
         session_history = None
-        if turns or session_state.open_turn:
+        if GENERATION_HISTORY and (turns or session_state.open_turn):
             session_history = build_session_history(
                 transcript_path,
                 get_task_id_to_tool_use_id(subagent_transcripts_by_tool_use_id),

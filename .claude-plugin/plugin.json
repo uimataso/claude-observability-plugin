@@ -61,6 +61,12 @@
       "description": "Upload images to Langfuse and show them in the trace. This includes pasted images and screenshots from tool results. Your Langfuse deployment must support media upload. Set to false to show short text markers instead.",
       "default": true
     },
+    "CC_LANGFUSE_GENERATION_HISTORY": {
+      "type": "boolean",
+      "title": "Full history on LLM calls",
+      "description": "Set each LLM call's input to the whole conversation up to that call. Off by default: each call then shows only what arrived since the previous call, and the session view in Langfuse shows the whole conversation. On makes uploads several times larger.",
+      "default": false
+    },
     "CC_LANGFUSE_STATE_DIR": {
       "type": "string",
       "title": "State directory",
