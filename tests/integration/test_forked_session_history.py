@@ -227,8 +227,9 @@ def test_fork_without_any_new_activity_exports_nothing(
 
 
 def test_fork_turns_see_the_copied_history_in_their_generation_input(
-    hook_module, fake_langfuse, isolated_hook_state, tmp_path
+    hook_module, fake_langfuse, isolated_hook_state, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(hook_module, "GENERATION_HISTORY", True)  # opt-in mode
     # The copied rows are never exported a second time, but the model did
     # read them, so they must still appear in the input of the fork's turns.
     original = write_original_transcript(tmp_path)

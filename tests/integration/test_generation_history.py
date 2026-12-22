@@ -4,7 +4,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SESSION = "cccccccc-3333-3333-3333-333333333333"
+
+
+@pytest.fixture(autouse=True)
+def generation_history_on(hook_module: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests pin the full-history mode, which is opt-in.
+    monkeypatch.setattr(hook_module, "GENERATION_HISTORY", True)
 
 
 def user_row(session_id: str, index: int, text: str) -> dict[str, Any]:
@@ -477,3 +485,37 @@ def test_a_tool_use_without_a_name_keeps_the_nested_shape_in_the_history(
     assert generation_inputs(fake_langfuse)[1][1]["tool_calls"] == [
         {"id": "toolu-x", "type": "function", "function": {"name": None}}
     ]
+
+
+def test_history_is_off_by_default(
+    hook_module: Any,
+    fixture_transcript_path: Any,
+    fake_langfuse: Any,
+    isolated_hook_state: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the option, LLM calls keep the delta inputs and no history pass runs."""
+    monkeypatch.delenv("CC_LANGFUSE_GENERATION_HISTORY", raising=False)
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CC_LANGFUSE_GENERATION_HISTORY", raising=False)
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("langfuse_hook_default_history", hook_module.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert fresh.GENERATION_HISTORY is False
+
+    monkeypatch.setattr(hook_module, "GENERATION_HISTORY", False)
+    monkeypatch.setattr(
+        hook_module, "build_session_history",
+        lambda *a, **kw: pytest.fail("history pass must not run when the option is off"),
+    )
+    config = hook_module.LangfuseConfig("public", "secret", "https://example.test", "user-1")
+    hook_module.emit_new_turns_from_transcript(
+        fake_langfuse, config, "session-delta", fixture_transcript_path("simple_turn"),
+        flush_deferred_agent_turns=True,
+    )
+
+    generations = [o for o in fake_langfuse.observations if o.as_type == "generation"]
+    assert generations
+    for generation in generations:
+        assert "history" not in generation.kwargs["metadata"]
