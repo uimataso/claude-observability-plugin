@@ -519,3 +519,26 @@ def test_history_is_off_by_default(
     assert generations
     for generation in generations:
         assert "history" not in generation.kwargs["metadata"]
+
+
+def test_subagent_generations_keep_delta_inputs_by_default(
+    hook_module: Any, fake_langfuse: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hook_module, "GENERATION_HISTORY", False)
+    subagent_path = tmp_path / "agent.jsonl"
+    write_rows(
+        subagent_path,
+        simple_turn_rows("agent-session", 1) + simple_turn_rows("agent-session", 2),
+    )
+
+    hook_module.emit_subagent_observations(
+        fake_langfuse,
+        None,
+        {"path": subagent_path, "agent_type": "test", "description": "demo"},
+        None,
+    )
+
+    inputs = generation_inputs(fake_langfuse)
+    assert len(inputs) == 2
+    # The second turn's call sees only its own question, not turn 1 again.
+    assert inputs[1] == {"role": "user", "content": "Question 2?"}

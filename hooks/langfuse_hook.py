@@ -3141,7 +3141,8 @@ def open_turn_root_span(langfuse: Langfuse, session_id: str, turn_num: int, turn
     """
     _, user_text_meta = truncate_text(extract_text_from_content(get_content_from_row(turn.user_msg)))
     # The root keeps this turn's question only, so the trace list stays
-    # scannable; the conversation history lives on the LLM call inputs.
+    # scannable. With CC_LANGFUSE_GENERATION_HISTORY on, the conversation
+    # history lives on the LLM call inputs.
     root_input = {"role": "user", "content": build_user_history_content(turn.user_msg)}
     trace_metadata = build_trace_metadata(session_id, turn_num, turn, transcript_path, user_text_meta)
     if parent_context is not None:
