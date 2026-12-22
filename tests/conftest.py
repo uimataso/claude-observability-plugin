@@ -209,6 +209,9 @@ class FakeLangfuse:
         self.observations.append(observation)
         return observation
 
+    def flush(self) -> None:
+        pass
+
 
 @pytest.fixture
 def fake_langfuse() -> FakeLangfuse:

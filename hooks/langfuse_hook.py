@@ -3417,46 +3417,74 @@ def emit_new_turns_from_transcript(
 ) -> int:
     key = get_session_state_key(session_id, str(transcript_path))
 
-    with FileLock(get_session_lock_path(key)):
+    # The session lock is now held through the flush below, so a concurrent
+    # firing of the same session (e.g. SessionEnd right after Stop) waits
+    # for the flush instead of giving up after the default 2s.
+    with FileLock(get_session_lock_path(key), timeout_s=FLUSH_TIMEOUT_S + 2.0):
         with FileLock(LOCK_FILE):
             state = load_hook_state()
         session_state = get_session_state(state, key)
 
-        subagent_transcripts_by_tool_use_id = get_subagent_transcripts_by_tool_use_id(transcript_path)
-        if subagent_transcripts_by_tool_use_id:
-            debug(f"Discovered {len(subagent_transcripts_by_tool_use_id)} subagent transcript(s)")
+        # Progress is persisted only after the SDK confirms delivery, so a
+        # dropped or failed flush is retried at the next firing instead of
+        # leaving emitted_keys pointing at spans that never reached the
+        # server. A retry re-sends the whole batch, so spans that did arrive
+        # the first time show up twice.
+        with ExportFailureWatcher() as export_failures:
+            subagent_transcripts_by_tool_use_id = get_subagent_transcripts_by_tool_use_id(transcript_path)
+            if subagent_transcripts_by_tool_use_id:
+                debug(f"Discovered {len(subagent_transcripts_by_tool_use_id)} subagent transcript(s)")
 
-        workflow_agent_transcripts_by_run_id = WorkflowAgentTranscriptsByRunId(transcript_path)
+            workflow_agent_transcripts_by_run_id = WorkflowAgentTranscriptsByRunId(transcript_path)
 
-        turns, session_state = get_new_turns_from_transcript(
-            transcript_path,
-            session_state,
-            subagent_transcripts_by_tool_use_id,
-            flush_deferred_agent_turns=flush_deferred_agent_turns,
-            session_id=session_id,
-        )
-
-        # One full-file pass per firing serves every turn emitted below.
-        session_history = None
-        if turns or session_state.open_turn:
-            session_history = build_session_history(
+            turns, session_state = get_new_turns_from_transcript(
                 transcript_path,
-                get_task_id_to_tool_use_id(subagent_transcripts_by_tool_use_id),
+                session_state,
+                subagent_transcripts_by_tool_use_id,
+                flush_deferred_agent_turns=flush_deferred_agent_turns,
+                session_id=session_id,
             )
 
-        emitted = 0
-        if turns:
-            turns_to_emit = get_turns_to_emit(
-                turns,
-                session_state,
-                flush_deferred_agent_turns=flush_deferred_agent_turns,
-            )
-            emitted = emit_and_close_ready_turns(
+            # One full-file pass per firing serves every turn emitted below.
+            session_history = None
+            if turns or session_state.open_turn:
+                session_history = build_session_history(
+                    transcript_path,
+                    get_task_id_to_tool_use_id(subagent_transcripts_by_tool_use_id),
+                )
+
+            emitted = 0
+            if turns:
+                turns_to_emit = get_turns_to_emit(
+                    turns,
+                    session_state,
+                    flush_deferred_agent_turns=flush_deferred_agent_turns,
+                )
+                emitted = emit_and_close_ready_turns(
+                    langfuse,
+                    session_id,
+                    transcript_path,
+                    turns_to_emit,
+                    session_state,
+                    user_id=config.user_id,
+                    subagent_transcripts_by_tool_use_id=subagent_transcripts_by_tool_use_id,
+                    trace_seed=config.trace_seed,
+                    parent_context=config.parent_context,
+                    workflow_agent_transcripts_by_run_id=workflow_agent_transcripts_by_run_id,
+                    session_history=session_history,
+                )
+
+            session_state.turn_count += emitted
+
+            # The still-open trailing turn ships once its async activity is
+            # provably resolved (agent-less turns: at their own Stop); until
+            # then its rows keep being held and nothing is emitted.
+            emit_ready_observations_of_open_turn(
                 langfuse,
                 session_id,
                 transcript_path,
-                turns_to_emit,
                 session_state,
+                get_task_id_to_tool_use_id(subagent_transcripts_by_tool_use_id),
                 user_id=config.user_id,
                 subagent_transcripts_by_tool_use_id=subagent_transcripts_by_tool_use_id,
                 trace_seed=config.trace_seed,
@@ -3465,34 +3493,80 @@ def emit_new_turns_from_transcript(
                 session_history=session_history,
             )
 
-        session_state.turn_count += emitted
+            delivered, reason = flush_langfuse_client(langfuse, export_failures)
 
-        # The still-open trailing turn ships once its async activity is
-        # provably resolved (agent-less turns: at their own Stop); until
-        # then its rows keep being held and nothing is emitted.
-        emit_ready_observations_of_open_turn(
-            langfuse,
-            session_id,
-            transcript_path,
-            session_state,
-            get_task_id_to_tool_use_id(subagent_transcripts_by_tool_use_id),
-            user_id=config.user_id,
-            subagent_transcripts_by_tool_use_id=subagent_transcripts_by_tool_use_id,
-            trace_seed=config.trace_seed,
-            parent_context=config.parent_context,
-            workflow_agent_transcripts_by_run_id=workflow_agent_transcripts_by_run_id,
-            session_history=session_history,
-        )
+        if not delivered:
+            info(
+                f"Langfuse delivery not confirmed ({reason}); state not saved, "
+                f"will retry at the next firing (session={session_id})"
+            )
+            return 0
 
-        # Known limitation (accepted, like the crash-between-emit-and-save
-        # duplicate window): progress is persisted before the SDK flush in
-        # main(); a dropped flush leaves emitted_keys pointing at spans that
-        # never reached the server.
         with FileLock(LOCK_FILE):
             state = load_hook_state()
             save_session_state(state, key, session_state)
 
     return emitted
+
+
+# Upper bound for the flush that gates saving progress.
+FLUSH_TIMEOUT_S = 5.0
+
+
+class ExportFailureWatcher(logging.Handler):
+    """Collect warnings the OpenTelemetry SDK logs while spans are exported.
+
+    Langfuse.flush() returns nothing and the OTel exporter reports a failed
+    batch, or a span dropped from a full queue, only through logging. Watching
+    the "opentelemetry" logger tree is the one public signal of lost spans.
+    """
+
+    LOGGER_NAME = "opentelemetry"
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.messages: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.messages.append(f"{record.name}: {record.getMessage()}"[:300])
+        except Exception:
+            self.messages.append(f"{record.name}: <unformattable log record>")
+
+    def __enter__(self) -> "ExportFailureWatcher":
+        logging.getLogger(self.LOGGER_NAME).addHandler(self)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        logging.getLogger(self.LOGGER_NAME).removeHandler(self)
+
+
+def flush_langfuse_client(
+    langfuse: Langfuse,
+    export_failures: ExportFailureWatcher,
+    timeout_s: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """Flush the SDK and report whether delivery is confirmed, with a reason if not."""
+    timeout_s = FLUSH_TIMEOUT_S if timeout_s is None else timeout_s
+    done = threading.Event()
+    errors: List[BaseException] = []
+
+    def _flush() -> None:
+        try:
+            langfuse.flush()
+        except Exception as e:
+            errors.append(e)
+        finally:
+            done.set()
+
+    threading.Thread(target=_flush, daemon=True).start()
+    if not done.wait(timeout_s):
+        return False, f"flush did not finish within {timeout_s:g}s"
+    if errors:
+        return False, f"flush raised {type(errors[0]).__name__}: {errors[0]}"
+    if export_failures.messages:
+        return False, f"exporter reported: {export_failures.messages[0]}"
+    return True, ""
 
 
 def flush_and_shutdown_langfuse_client(langfuse: Optional[Langfuse]) -> None:
