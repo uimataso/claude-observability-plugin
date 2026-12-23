@@ -40,7 +40,7 @@ DEBUG = _opt("CC_LANGFUSE_DEBUG").lower() == "true"
 SKILL_TAGS = (_opt("CC_LANGFUSE_SKILL_TAGS") or "true").lower() == "true"
 CAPTURE_SKILL_CONTENT = _opt("CC_LANGFUSE_CAPTURE_SKILL_CONTENT").lower() == "true"
 CAPTURE_IMAGES = (_opt("CC_LANGFUSE_CAPTURE_IMAGES") or "true").lower() == "true"
-# Off by default: each LLM call then carries only what arrived since the
+# Off by default. Each LLM call then carries only what arrived since the
 # previous call. The full conversation repeated on every call made uploads
 # several times the size of the transcript itself.
 GENERATION_HISTORY = _opt("CC_LANGFUSE_GENERATION_HISTORY").lower() == "true"
@@ -2685,8 +2685,9 @@ def emit_turn_observations(langfuse: Langfuse, parent_otel_span: Any, turn: Turn
 
     With history_prefix set, each generation input is the conversation up to
     that point: the prefix, this turn's user message, and the earlier steps
-    of this turn. Callers pass None when the history is not available,
-    and the inputs then keep the delta form.
+    of this turn. Callers pass None when CC_LANGFUSE_GENERATION_HISTORY is
+    off (the default) or the history is not available, and the inputs then
+    keep the delta form.
     """
     cursor = cursor if cursor is not None else fresh_cursor()
     user_text, _ = truncate_text(extract_text_from_content(get_content_from_row(turn.user_msg)))
@@ -2957,8 +2958,9 @@ def emit_subagent_observations(langfuse: Langfuse, parent_otel_span: Any,
 
     latest_end_timestamp = subagent_start_timestamp
     previous_start_timestamp = subagent_start_timestamp
-    # The agent transcript is complete on disk, so history accumulates
-    # across its turns the same way as in the main conversation.
+    # The agent transcript is complete on disk, so with the option on the
+    # history accumulates across its turns the same way as in the main
+    # conversation.
     subagent_history: List[Dict[str, Any]] = []
     for turn in turns:
         latest_turn_timestamp = emit_turn_observations(
@@ -2971,7 +2973,8 @@ def emit_subagent_observations(langfuse: Langfuse, parent_otel_span: Any,
             subagent_transcripts_by_tool_use_id=subagent_transcripts_by_tool_use_id,
             history_prefix=list(subagent_history) if GENERATION_HISTORY else None,
         )
-        subagent_history.extend(build_turn_history_messages(turn))
+        if GENERATION_HISTORY:
+            subagent_history.extend(build_turn_history_messages(turn))
         latest_end_timestamp = _get_latest_timestamp(latest_end_timestamp, latest_turn_timestamp)
         if latest_turn_timestamp is not None:
             previous_start_timestamp = latest_turn_timestamp

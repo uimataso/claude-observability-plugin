@@ -64,7 +64,7 @@
     "CC_LANGFUSE_GENERATION_HISTORY": {
       "type": "boolean",
       "title": "Full history on LLM calls",
-      "description": "Set each LLM call's input to the whole conversation up to that call. Off by default: each call then shows only what arrived since the previous call, and the session view in Langfuse shows the whole conversation. On makes uploads several times larger.",
+      "description": "Set each LLM call's input to the whole conversation up to that call. Off by default. Each call then shows only what arrived since the previous call, and the session view in Langfuse shows each turn's question and final reply. On makes uploads several times larger.",
       "default": false
     },
     "CC_LANGFUSE_STATE_DIR": {

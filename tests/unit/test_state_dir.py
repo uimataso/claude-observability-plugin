@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import io
 import os
 import sys
@@ -155,31 +154,14 @@ def test_uncreatable_path_falls_back(
 
 # ----------------- import-time wiring -----------------
 
-def _fresh_hook_module(name: str) -> Any:
-    """Import a private module instance so the import-time path resolution
-    (STATE_DIR, _STATE_DIR_WARNING = _resolve_state_dir()) runs under the
-    current test environment. The shared hook_module fixture imports once per
-    session, so it can never observe env vars set inside a test."""
-    module_path = Path(__file__).resolve().parents[2] / "hooks" / "langfuse_hook.py"
-    spec = importlib.util.spec_from_file_location(name, module_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.modules.pop(name, None)
-    return module
-
-
 def test_import_wires_globals_to_override(
-    hook_module: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    hook_module: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_hook_module: Any
 ) -> None:
     # hook_module guarantees the langfuse stubs are installed for the fresh import.
     target = tmp_path / "profile" / "state"
     monkeypatch.setenv(OPTION, str(target))
 
-    fresh = _fresh_hook_module("langfuse_hook_wiring_override")
+    fresh = fresh_hook_module("langfuse_hook_wiring_override")
 
     assert fresh.STATE_DIR == target
     assert fresh._STATE_DIR_WARNING == ""
@@ -189,12 +171,12 @@ def test_import_wires_globals_to_override(
 
 
 def test_import_wires_fallback_and_warning(
-    hook_module: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    hook_module: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_hook_module: Any
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))  # keep the fallback away from the real home
     monkeypatch.setenv(OPTION, "relative/state")
 
-    fresh = _fresh_hook_module("langfuse_hook_wiring_fallback")
+    fresh = fresh_hook_module("langfuse_hook_wiring_fallback")
 
     assert fresh.STATE_DIR == tmp_path / ".claude" / "state"
     assert "not an absolute path" in fresh._STATE_DIR_WARNING

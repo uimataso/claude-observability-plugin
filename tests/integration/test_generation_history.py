@@ -493,16 +493,12 @@ def test_history_is_off_by_default(
     fake_langfuse: Any,
     isolated_hook_state: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fresh_hook_module: Any,
 ) -> None:
     """Without the option, LLM calls keep the delta inputs and no history pass runs."""
     monkeypatch.delenv("CC_LANGFUSE_GENERATION_HISTORY", raising=False)
     monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CC_LANGFUSE_GENERATION_HISTORY", raising=False)
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("langfuse_hook_default_history", hook_module.__file__)
-    fresh = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fresh)
-    assert fresh.GENERATION_HISTORY is False
+    assert fresh_hook_module("langfuse_hook_default_history").GENERATION_HISTORY is False
 
     monkeypatch.setattr(hook_module, "GENERATION_HISTORY", False)
     monkeypatch.setattr(
@@ -525,6 +521,10 @@ def test_subagent_generations_keep_delta_inputs_by_default(
     hook_module: Any, fake_langfuse: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(hook_module, "GENERATION_HISTORY", False)
+    monkeypatch.setattr(
+        hook_module, "build_turn_history_messages",
+        lambda *a, **kw: pytest.fail("subagent history must not be built when the option is off"),
+    )
     subagent_path = tmp_path / "agent.jsonl"
     write_rows(
         subagent_path,
