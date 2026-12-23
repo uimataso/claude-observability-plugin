@@ -126,13 +126,12 @@ def hook_module() -> Any:
     return module
 
 
-
 def _fresh_hook_module(name: str) -> Any:
     """Import a private module instance so import-time settings (STATE_DIR,
     GENERATION_HISTORY and the other options) are read under the current test
     environment. The shared hook_module fixture imports once per session, so
     it can never observe env vars set inside a test."""
-    module_path = Path(__file__).resolve().parents[1] / "hooks" / "langfuse_hook.py"
+    module_path = REPO_ROOT / "hooks" / "langfuse_hook.py"
     spec = importlib.util.spec_from_file_location(name, module_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -145,8 +144,10 @@ def _fresh_hook_module(name: str) -> Any:
 
 
 @pytest.fixture
-def fresh_hook_module() -> Any:
+def fresh_hook_module(hook_module: Any) -> Any:
+    # hook_module installs the langfuse stubs the fresh import needs.
     return _fresh_hook_module
+
 
 @pytest.fixture
 def fixture_transcript_path() -> Any:
